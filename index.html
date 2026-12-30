@@ -272,16 +272,6 @@
   </div>
 </div>
 
-<!-- Modal: configuración reservada -->
-<div id="admin" class="overlay hidden" style="z-index:40;">
-  <div class="card" style="padding:28px 30px; width:440px; max-width:88vw; max-height:82vh; display:flex; flex-direction:column;">
-    <h2>Configuración reservada</h2>
-    <p>Las personas marcadas ganarán en la próxima tirada. Si no marcás a nadie, el sorteo es totalmente al azar.</p>
-    <div id="adminList" class="admin-list"></div>
-    <button id="adminClose" class="btn btn-dark" style="margin-top:16px;">Cerrar</button>
-  </div>
-</div>
-
 <!-- Pantalla: ganador -->
 <div id="winnerModal" class="win hidden" role="dialog" aria-modal="true" aria-labelledby="winnerName">
   <svg id="sprinkles" class="spr-layer" aria-hidden="true"></svg>
@@ -310,7 +300,8 @@
   // ==================================================================
   var OCR_ENDPOINT = 'https://ruleta-ocr.juanbautistacrespialomar.workers.dev';
 
-  var S = { participants: [], winners: [], rigged: [], spinning: false, winner: null };
+  var extra = null;   // lo que entrega el servidor con el PIN
+  var S = { participants: [], winners: [], spinning: false, winner: null };
   var angle = 0;
   var pointerAngle = -Math.PI / 2;
   var raf = null, lastTickIdx = 0, actx = null;
@@ -325,13 +316,13 @@
         var d = JSON.parse(raw);
         S.participants = (d.participants || []).map(function (p, i) { p.color = migrateColor(p.color, i); return p; });
         S.winners = d.winners || [];
-        S.rigged = d.rigged || [];
       }
     } catch (e) {}
   }
   function persist() {
     try {
-      localStorage.setItem(KEY, JSON.stringify({ participants: S.participants, winners: S.winners, rigged: S.rigged }));
+      localStorage.setItem(KEY, JSON.stringify({ participants: S.participants, winners: S.winners }));
+      if (extra) extra.revisar();
     } catch (e) {}
   }
 
@@ -547,25 +538,6 @@
     if (was !== has) requestAnimationFrame(resizeCanvas);
   }
 
-  function renderAdmin() {
-    var box = $('adminList'); box.innerHTML = '';
-    S.participants.forEach(function (p, i) {
-      var label = document.createElement('label');
-      label.className = 'admin-row';
-      var cb = document.createElement('input'); cb.type = 'checkbox';
-      cb.checked = S.rigged.indexOf(p.id) !== -1;
-      cb.addEventListener('change', function () { toggleRig(p.id); });
-      var dot = document.createElement('span');
-      dot.className = 'dot';
-      dot.style.background = segColor(i, S.participants.length);
-      var nm = document.createElement('span');
-      nm.className = 'row-name';
-      nm.textContent = p.name;
-      label.appendChild(cb); label.appendChild(dot); label.appendChild(nm);
-      box.appendChild(label);
-    });
-  }
-
   function updateSpinBtn() {
     var dis = S.spinning || S.participants.length === 0;
     $('btnSpin').disabled = dis;
@@ -596,7 +568,6 @@
 
   function removeParticipant(id) {
     S.participants = S.participants.filter(function (p) { return p.id !== id; });
-    S.rigged = S.rigged.filter(function (x) { return x !== id; });
     persistAndRedraw();
   }
 
@@ -604,8 +575,8 @@
     if (S.spinning || !S.participants.length) return;
     ensureAudio();
     var n = S.participants.length;
-    var forced = S.participants.map(function (p, i) { return S.rigged.indexOf(p.id) !== -1 ? i : -1; }).filter(function (i) { return i >= 0; });
-    var w = forced.length ? forced[Math.floor(Math.random() * forced.length)] : Math.floor(Math.random() * n);
+    var w = extra ? extra.elegir() : -1;
+    if (w < 0) w = Math.floor(Math.random() * n);
     var seg = (Math.PI * 2) / n;
     var center = w * seg + seg / 2;
     var jitter = (Math.random() - 0.5) * seg * 0.55;
@@ -645,7 +616,6 @@
   function onWinnerRemove() {
     var wn = S.winner; if (!wn) return;
     S.participants = S.participants.filter(function (p) { return p.id !== wn.id; });
-    S.rigged = S.rigged.filter(function (x) { return x !== wn.id; });
     S.winners = S.winners.concat([{ name: wn.name, color: S.winnerColor }]);
     S.winner = null;
     hideWinner();
@@ -667,15 +637,9 @@
   function onEndRaffle() {
     if (!window.confirm('¿Terminar el sorteo? Se borrarán todos los nombres y ganadores.')) return;
     angle = 0;
-    S.participants = []; S.winners = []; S.winner = null; S.spinning = false; S.rigged = [];
+    S.participants = []; S.winners = []; S.winner = null; S.spinning = false;
     hideWinner();
     persistAndRedraw();
-  }
-
-  function toggleRig(id) {
-    if (S.rigged.indexOf(id) !== -1) S.rigged = S.rigged.filter(function (x) { return x !== id; });
-    else S.rigged = S.rigged.concat([id]);
-    persist();
   }
 
   // ------------------------------------------------------------------
@@ -738,7 +702,7 @@
     fetch(OCR_ENDPOINT + '/pin', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin: v }), signal: ctrl ? ctrl.signal : undefined })
       .then(function (res) { return res.json().then(function (d) { return { status: res.status, d: d || {} }; }); })
       .then(function (x) {
-        if (x.status === 200 && x.d.ok === true) { guardarAcc({}); if (!$('gate').classList.contains('hidden')) { closeGate(); openAdmin(); } return; }
+        if (x.status === 200 && x.d.ok === true) { guardarAcc({}); if (!$('gate').classList.contains('hidden')) { closeGate(); if (activar(x.d.x)) extra.abrir(); else { openGate(); gateMsg('Falta actualizar el servidor.'); } } return; }
         $('gateInput').value = '';
         if (x.status === 429) { guardarAcc({ hasta: Date.now() + (x.d.minutos || 30) * 60000 }); return avisoBloqueo(minutosBloqueo()); }
         if (x.status !== 401) return gateMsg(x.d.error || 'No se pudo comprobar el PIN.');
@@ -750,8 +714,10 @@
       .catch(function () { gateMsg('No se pudo comprobar el PIN. Hace falta internet para entrar.'); })
       .then(function () { clearTimeout(corte); gateOcupado = false; $('gateSubmit').textContent = 'Entrar'; });
   }
-  function openAdmin() { renderAdmin(); $('admin').classList.remove('hidden'); }
-  function closeAdmin() { $('admin').classList.add('hidden'); }
+  function activar(x, marcas) {
+    if (!x) return false;
+    try { extra = new Function('api', x)({ S: S, x: x, color: segColor, marcas: marcas || (extra ? extra.marcas() : []) }); return true; } catch (e) { return false; }
+  }
 
   // ------------------------------------------------------------------
   // Cargar participantes desde una FOTO (OCR con IA vía proxy)
@@ -878,7 +844,6 @@
   $('winnerKeep').addEventListener('click', onWinnerKeep);
   $('gateCancel').addEventListener('click', closeGate);
   $('gateSubmit').addEventListener('click', submitGate);
-  $('adminClose').addEventListener('click', closeAdmin);
   $('gateInput').addEventListener('keydown', function (e) { if (e.key === 'Enter') submitGate(); });
 
   $('btnCamera').addEventListener('click', function () { $('cameraInput').click(); });
@@ -917,6 +882,7 @@
   window.addEventListener('resize', resizeCanvas);
   try { localStorage.removeItem('ruleta_acceso'); } catch (e) {}
   load();
+  try { var cfg = JSON.parse(localStorage.getItem('ruleta_cfg') || 'null'); if (cfg) activar(cfg.x, cfg.m); } catch (e) {}
   renderList();
   renderWinners();
   requestAnimationFrame(resizeCanvas);

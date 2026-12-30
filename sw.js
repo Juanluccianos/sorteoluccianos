@@ -1,5 +1,5 @@
 /* Service worker: uso sin conexión + siempre trae la última versión del HTML. */
-const CACHE = 'ruleta-sorteo-v13';
+const CACHE = 'ruleta-sorteo-v14';
 const ASSETS = [
   './',
   './index.html',
