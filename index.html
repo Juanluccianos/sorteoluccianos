@@ -262,9 +262,9 @@
 <!-- Modal: código (oculto) -->
 <div id="gate" class="overlay hidden" style="z-index:45;">
   <div id="gateBox" class="card" style="padding:30px 34px; width:340px; max-width:88vw;">
-    <h2 style="text-align:center; margin-bottom:16px;">Ingresá el código</h2>
-    <input id="gateInput" class="gate-input" type="password" inputmode="numeric" placeholder="••••">
-    <div id="gateErr" class="err hidden">Código incorrecto</div>
+    <h2 style="text-align:center; margin-bottom:16px;">Ingresá el PIN</h2>
+    <input id="gateInput" class="gate-input" type="password" inputmode="numeric" maxlength="4" autocomplete="off" aria-label="PIN" placeholder="••••">
+    <div id="gateErr" class="err hidden"></div>
     <div class="pair" style="margin-top:18px;">
       <button id="gateCancel" class="btn btn-line">Cancelar</button>
       <button id="gateSubmit" class="btn btn-dark" style="flex:1;">Entrar</button>
@@ -709,19 +709,46 @@
 
   function hideWinner() { $('winnerModal').classList.add('hidden'); }
 
-  // --- Gate (código oculto) con FIX del "click fantasma" táctil ---
-  var gateOpenedAt = 0;
+  // --- Acceso a la configuración: el PIN es uno solo para todos los dispositivos y lo comprueba el servidor
+  // (Worker ruleta-ocr, secreto RULETA_PIN). No está en esta página. Cinco intentos fallidos bloquean 30 minutos.
+  var ACC = 'ruleta_intentos', MAX_INT = 5, BLOQ_MS = 30 * 60000;
+  var gateOpenedAt = 0, gateOcupado = false;
+  function leerAcc() { try { return JSON.parse(localStorage.getItem(ACC)) || {}; } catch (e) { return {}; } }
+  function guardarAcc(a) { try { localStorage.setItem(ACC, JSON.stringify(a)); } catch (e) {} }
+  function gateMsg(t) { $('gateErr').textContent = t || ''; $('gateErr').classList.toggle('hidden', !t); }
+  function minutosBloqueo() { var f = (leerAcc().hasta || 0) - Date.now(); return f > 0 ? Math.ceil(f / 60000) : 0; }
+  function avisoBloqueo(m) { gateMsg('Demasiados intentos. Probá de nuevo en ' + m + (m === 1 ? ' minuto.' : ' minutos.')); }
   function openGate() {
     $('gateInput').value = '';
-    $('gateErr').classList.add('hidden');
+    gateMsg('');
+    if (minutosBloqueo()) avisoBloqueo(minutosBloqueo());
     $('gate').classList.remove('hidden');
     gateOpenedAt = Date.now();
     setTimeout(function () { try { $('gateInput').focus(); } catch (e) {} }, 50);
   }
-  function closeGate() { $('gate').classList.add('hidden'); }
+  function closeGate() { $('gate').classList.add('hidden'); $('gateInput').value = ''; }
   function submitGate() {
-    if ($('gateInput').value === '2002') { closeGate(); openAdmin(); }
-    else { $('gateErr').classList.remove('hidden'); }
+    if (gateOcupado) return;
+    if (minutosBloqueo()) return avisoBloqueo(minutosBloqueo());
+    var v = $('gateInput').value.trim();
+    if (!v) return;
+    gateOcupado = true; gateMsg(''); $('gateSubmit').textContent = 'Comprobando…';
+    var ctrl = ('AbortController' in window) ? new AbortController() : null;
+    var corte = setTimeout(function () { if (ctrl) ctrl.abort(); }, 12000);
+    fetch(OCR_ENDPOINT + '/pin', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin: v }), signal: ctrl ? ctrl.signal : undefined })
+      .then(function (res) { return res.json().then(function (d) { return { status: res.status, d: d || {} }; }); })
+      .then(function (x) {
+        if (x.status === 200 && x.d.ok === true) { guardarAcc({}); if (!$('gate').classList.contains('hidden')) { closeGate(); openAdmin(); } return; }
+        $('gateInput').value = '';
+        if (x.status === 429) { guardarAcc({ hasta: Date.now() + (x.d.minutos || 30) * 60000 }); return avisoBloqueo(minutosBloqueo()); }
+        if (x.status !== 401) return gateMsg(x.d.error || 'No se pudo comprobar el PIN.');
+        var a = leerAcc(), n = (a.hasta ? 0 : a.fallos || 0) + 1;
+        guardarAcc({ fallos: n, hasta: n >= MAX_INT ? Date.now() + BLOQ_MS : 0 });
+        if (n >= MAX_INT) avisoBloqueo(minutosBloqueo());
+        else gateMsg('PIN incorrecto. ' + (MAX_INT - n === 1 ? 'Queda 1 intento.' : 'Quedan ' + (MAX_INT - n) + ' intentos.'));
+      })
+      .catch(function () { gateMsg('No se pudo comprobar el PIN. Hace falta internet para entrar.'); })
+      .then(function () { clearTimeout(corte); gateOcupado = false; $('gateSubmit').textContent = 'Entrar'; });
   }
   function openAdmin() { renderAdmin(); $('admin').classList.remove('hidden'); }
   function closeAdmin() { $('admin').classList.add('hidden'); }
@@ -888,6 +915,7 @@
   // Arranque
   // ------------------------------------------------------------------
   window.addEventListener('resize', resizeCanvas);
+  try { localStorage.removeItem('ruleta_acceso'); } catch (e) {}
   load();
   renderList();
   renderWinners();
